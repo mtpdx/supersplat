@@ -1297,6 +1297,10 @@ const localizeInit = () => {
                     'position': '位置',
                     'rotation': '旋转',
                     'scale': '缩放',
+                    'lonlat': '经纬度',
+                    'zerolonlat': '原点经纬度',
+
+
 
                     // Options panel
                     'options': '视图选项',

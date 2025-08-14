@@ -8,6 +8,49 @@ import { Pivot } from '../pivot';
 const v = new Vec3();
 
 class Transform extends Container {
+    // 经纬度转换常量
+    private static metersPerDegLat = 111320; // 近似值
+    private static origin = { lon: 115, lat: 36 };
+    private static metersPerDegLon = Transform.metersPerDegLat * Math.cos(Transform.origin.lat * Math.PI / 180);
+
+    // 更新原点并重新计算转换系数
+    private static updateOrigin(lon: number, lat: number) {
+        Transform.origin = { lon, lat };
+        Transform.metersPerDegLon = Transform.metersPerDegLat * Math.cos(lat * Math.PI / 180);
+        // 持久化到localStorage
+        localStorage.setItem('supersplat_origin', JSON.stringify(Transform.origin));
+    }
+
+    // 从localStorage加载原点
+    private static loadOrigin() {
+        const saved = localStorage.getItem('supersplat_origin');
+        if (saved) {
+            try {
+                const origin = JSON.parse(saved);
+                Transform.updateOrigin(origin.lon, origin.lat);
+            } catch (e) {
+                console.warn('Failed to load saved origin, using default');
+            }
+        }
+    }
+
+    // 经纬度 -> (x, z) 坐标转换
+    private static lonLatToXZ(lon: number, lat: number) {
+        const dLon = lon - Transform.origin.lon;
+        const dLat = lat - Transform.origin.lat;
+        return {
+            x: dLon * Transform.metersPerDegLon,
+            z: dLat * Transform.metersPerDegLat
+        };
+    }
+
+    // (x, z) -> 经纬度坐标转换
+    private static xzToLonLat(x: number, z: number) {
+        return {
+            lon: Transform.origin.lon + x / Transform.metersPerDegLon,
+            lat: Transform.origin.lat + z / Transform.metersPerDegLat
+        };
+    }
     constructor(events: Events, args: ContainerArgs = {}) {
         args = {
             ...args,
@@ -15,6 +58,9 @@ class Transform extends Container {
         };
 
         super(args);
+
+         // 加载保存的原点
+        Transform.loadOrigin();
 
         const axis = new Container({
             class: 'transform-row'
@@ -109,10 +155,63 @@ class Transform extends Container {
         scale.append(scaleLabel);
         scale.append(scaleInput);
 
+        // lonlat
+        const lonlat = new Container({
+            class: 'transform-row'
+        });
+
+        const lonlatLabel = new Label({
+            class: 'transform-label',
+            text: localize('lonlat')
+        });
+
+        const lonlatVector = new VectorInput({
+            class: 'transform-expand',
+            precision: 10,
+            dimensions: 2,
+            value: [0, 0],
+            enabled: false
+        });
+
+        lonlat.append(lonlatLabel);
+        lonlat.append(lonlatVector);
+
+        // zerolonlat
+        const zerolonlat = new Container({
+            class: 'transform-row'
+        });
+
+        const zerolonlatLabel = new Label({
+            class: 'transform-label',
+            text: localize('zerolonlat')
+        });
+
+        const zerolonlatVector = new VectorInput({
+            class: 'transform-expand',
+            precision: 10,
+            dimensions: 2,
+            value: [Transform.origin.lon, Transform.origin.lat],
+            enabled: true
+        });
+
+        zerolonlat.append(zerolonlatLabel);
+        zerolonlat.append(zerolonlatVector);
+
+        // 分割线
+        const separator = new Container({
+            class: 'transform-separator'
+        });
+    
+
         this.append(axis);
         this.append(position);
         this.append(rotation);
         this.append(scale);
+        this.append(lonlat);
+        this.append(separator);
+        this.append(zerolonlat);
+
+
 
         const toArray = (v: Vec3) => {
             return [v.x, v.y, v.z];
@@ -129,6 +228,12 @@ class Transform extends Container {
             positionVector.value = toArray(transform.position);
             rotationVector.value = toArray(v);
             scaleInput.value = transform.scale.x;
+            
+            // 同步更新经纬度
+            const currentPos = { x: transform.position.x, z: transform.position.z };
+            const lngLat = Transform.xzToLonLat(currentPos.x, currentPos.z);
+            lonlatVector.value = [lngLat.lon, lngLat.lat];
+            
             uiUpdating = false;
         };
 
@@ -159,6 +264,70 @@ class Transform extends Container {
                 }
             }
         };
+        
+        // 处理经纬度变化
+        const lonlatChange = () => {
+            if (!uiUpdating) {
+                const currentLonLat = { lon: lonlatVector.value[0], lat: lonlatVector.value[1] };
+                
+                // 经纬度变化了，更新position
+                const xz = Transform.lonLatToXZ(currentLonLat.lon, currentLonLat.lat);
+                
+                uiUpdating = true;
+                const currentPos = positionVector.value;
+                positionVector.value = [xz.x, currentPos[1], xz.z];
+                uiUpdating = false;
+                
+                // 更新pivot
+                const pivot = events.invoke('pivot') as Pivot;
+                if (mouseUpdating) {
+                    updatePivot(pivot);
+                } else {
+                    pivot.start();
+                    updatePivot(pivot);
+                    pivot.end();
+                }
+            }
+        };
+        
+        // 处理position变化
+        const positionChange = () => {
+            if (!uiUpdating) {
+                const currentPos = { x: positionVector.value[0], z: positionVector.value[2] };
+                
+                // position变化了，更新经纬度
+                const lngLat = Transform.xzToLonLat(currentPos.x, currentPos.z);
+                
+                uiUpdating = true;
+                lonlatVector.value = [lngLat.lon, lngLat.lat];
+                uiUpdating = false;
+                
+                // 继续原有的change逻辑
+                change();
+            }
+        };
+        
+        // 处理原点变化
+        const zerolonlatChange = () => {
+            if (!uiUpdating) {
+                const newOrigin = { lon: zerolonlatVector.value[0], lat: zerolonlatVector.value[1] };
+                Transform.updateOrigin(newOrigin.lon, newOrigin.lat);
+                
+                // 重新计算当前经纬度对应的position
+                const currentLonLat = { lon: lonlatVector.value[0], lat: lonlatVector.value[1] };
+                const newPosition = Transform.lonLatToXZ(currentLonLat.lon, currentLonLat.lat);
+                
+                uiUpdating = true;
+                positionVector.value = [newPosition.x, positionVector.value[1], newPosition.z];
+                uiUpdating = false;
+                
+                // 更新pivot
+                const pivot = events.invoke('pivot') as Pivot;
+                pivot.start();
+                updatePivot(pivot);
+                pivot.end();
+            }
+        };
 
         const mousedown = () => {
             mouseUpdating = true;
@@ -173,15 +342,35 @@ class Transform extends Container {
             pivot.end();
         };
 
-        [positionVector.inputs, rotationVector.inputs, scaleInput].flat().forEach((input) => {
+        // 为position添加特殊的change处理
+        positionVector.inputs.forEach((input) => {
+            input.on('change', positionChange);
+            input.on('slider:mousedown', mousedown);
+            input.on('slider:mouseup', mouseup);
+        });
+        
+        // 为rotation和scale保持原有的change处理
+        [rotationVector.inputs, scaleInput].flat().forEach((input) => {
             input.on('change', change);
             input.on('slider:mousedown', mousedown);
             input.on('slider:mouseup', mouseup);
         });
+        
+        // 为经纬度添加change处理
+        lonlatVector.inputs.forEach((input) => {
+            input.on('change', lonlatChange);
+            input.on('slider:mousedown', mousedown);
+            input.on('slider:mouseup', mouseup);
+        });
+        
+        // 为原点经纬度添加change处理
+        zerolonlatVector.inputs.forEach((input) => {
+            input.on('change', zerolonlatChange);
+        });
 
         // toggle ui availability based on selection
         events.on('selection.changed', (selection) => {
-            positionVector.enabled = rotationVector.enabled = scaleInput.enabled = !!selection;
+            positionVector.enabled = rotationVector.enabled = scaleInput.enabled = lonlatVector.enabled = !!selection;
         });
 
         events.on('pivot.placed', (pivot: Pivot) => {
